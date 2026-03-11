@@ -37,7 +37,7 @@ body{font-family:'Noto Sans KR',sans-serif;background:var(--bg);color:var(--text
 .app-title{font-size:24px;font-weight:700;letter-spacing:-.5px;}
 .summary{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:16px 28px 0;}
 .sc{background:var(--bg);border:1.5px solid var(--bd);border-radius:12px;padding:15px;text-align:center;}
-.sc-full{grid-column: span 2; background:var(--text); color:#fff; border:none;}
+.sc-full{grid-column: span 2; background:var(--text); color:#fff; border:none; transition: color 0.3s;}
 .sc-lbl{font-size:13px;font-weight:600;color:var(--sub);margin-bottom:6px;}
 .sc-full .sc-lbl{color:rgba(255,255,255,0.7);}
 .sc-val{font-size:18px;font-weight:700;letter-spacing:-.5px;}
@@ -178,7 +178,7 @@ body{font-family:'Noto Sans KR',sans-serif;background:var(--bg);color:var(--text
 </head>
 <body>
 
-<div id="loadingOverlay"><div class="spinner"></div><p style="margin-top:16px;font-weight:700;font-size:16px;color:var(--text);">처리 중..</p></div>
+<div id="loadingOverlay"><div class="spinner"></div><p style="margin-top:16px;font-weight:700;font-size:16px;color:var(--text);" id="loadingText">처리 중..</p></div>
 
 <div class="top-nav">
   <div class="tn-tab on" id="tn-ledger" onclick="showPage('ledger')"><span>📒</span> 가계부</div>
@@ -270,7 +270,7 @@ body{font-family:'Noto Sans KR',sans-serif;background:var(--bg);color:var(--text
 <div class="toast" id="toast"></div>
 
 <script>
-const GOOGLE_URL = 'https://script.google.com/macros/s/AKfycbz3S5Gvq3iY2NX_PhVSFKdQVDOYtnnzFyjNjGObVg4x9cjp5JuQf3UmcbEcgKr9Hkk_/exec';
+const GOOGLE_URL = 'https://script.google.com/macros/s/AKfycbx5U8y_p7mQWgAzMuHg11OdMsMPh6Xxx1uC5chTfZhDXYsbowG-Zmr9Ge4wnZy0VKHi/exec';
 
 const CATS = {
   income: [{v:'salary',l:'💼 급여'},{v:'bonus',l:'🎁 보너스'},{v:'freelance',l:'💻 프리랜서'},{v:'invest',l:'📈 투자수익'},{v:'etc_in',l:'📦 기타수입'}],
@@ -291,13 +291,33 @@ function init(){
   loadData();
 }
 
+// 🚨 문자열로 된 라벨(예: '식비')을 영문 카테고리(예: 'food')로 변환해주는 핵심 함수
+function getCleanTextOnly(label) {
+  if (!label) return '기타';
+  return label.replace(/[^a-zA-Z가-힣0-9\s]/g, '').trim();
+}
+
 async function loadData() {
-  toggleLoading(true);
+  toggleLoading(true, "데이터 불러오는 중..");
   try {
-    const res = await fetch(GOOGLE_URL);
+    const res = await fetch(GOOGLE_URL + "?t=" + new Date().getTime());
     const rawTxns = await res.json();
+    
+    // 🚨 여기서 데이터를 불러올 때 빈칸 카테고리를 완벽히 복구합니다!
     txns = rawTxns.filter(t => t.date && t.desc && t.date.trim() !== '').map(t => {
       if(t.date && t.date.includes('T')) t.date = t.date.split('T')[0];
+      
+      let cleanLabel = getCleanTextOnly(t.catLabel);
+      let foundCat = null;
+      if (CATS[t.type]) {
+        foundCat = CATS[t.type].find(c => c.l.includes(cleanLabel));
+      }
+      
+      // 누락되었던 영문 카테고리 아이디(t.cat)와 아이콘을 여기서 재조립
+      t.cat = foundCat ? foundCat.v : (t.type === 'income' ? 'etc_in' : 'etc_exp');
+      t.catLabel = foundCat ? getCleanTextOnly(foundCat.l) : cleanLabel;
+      t.catIcon = foundCat ? [...foundCat.l][0] : '📦';
+      
       return t;
     });
     renderAll();
@@ -321,22 +341,22 @@ async function submitForm(){
   const actionType = editingId ? 'EDIT' : 'APPEND';
   const data = { id: finalId, action: actionType, type: curTab, date, cat, catLabel: label, catIcon: icon, desc, amt, memo };
 
-  toggleLoading(true);
+  toggleLoading(true, editingId ? "수정 반영 중.." : "업로드 중..");
   try {
     await fetch(GOOGLE_URL, {method:'POST', body:JSON.stringify(data)});
+    await new Promise(r => setTimeout(r, 1500));
+    await loadData();
     if(editingId) {
-      const idx = txns.findIndex(x => x.id === editingId);
-      if(idx !== -1) txns[idx] = data;
-      showToast('✅ 수정되었습니다!');
+      showToast('✅ 수정 성공!');
       cancelEdit();
     } else {
-      txns.push(data);
-      document.getElementById('fDesc').value=''; document.getElementById('fAmt').value='';
-      document.getElementById('fMemo').value=''; document.getElementById('preview').textContent='₩ 0';
-      showToast('✅ 추가되었습니다!');
+      document.getElementById('fDesc').value=''; 
+      document.getElementById('fAmt').value='';
+      document.getElementById('fMemo').value=''; 
+      upPrev();
+      showToast('✅ 등록 성공!');
     }
-    renderAll();
-  } catch(e) { showToast('저장 실패'); }
+  } catch(e) { showToast('통신 오류 발생'); }
   finally { toggleLoading(false); }
 }
 
@@ -345,12 +365,15 @@ function editTxn(id) {
   if(!t) return;
   editingId = id;
   switchTab(t.type);
+  
   document.getElementById('fDate').value = t.date;
+  // 🚨 이제 t.cat이 존재하므로 정상적으로 드롭다운 항목이 선택됩니다!
   document.getElementById('fCat').value = t.cat;
   document.getElementById('fDesc').value = t.desc;
   document.getElementById('fAmt').value = t.amt;
   document.getElementById('fMemo').value = t.memo || '';
   upPrev();
+  
   document.getElementById('btnGroupAdd').style.display = 'none';
   document.getElementById('btnGroupEdit').style.display = 'flex';
   document.getElementById('leftPanel').scrollTo(0,0);
@@ -369,11 +392,12 @@ function cancelEdit() {
 
 async function delTxn(id){
   if(!confirm('삭제하시겠습니까?')) return;
-  toggleLoading(true);
+  toggleLoading(true, "삭제 처리 중..");
   try {
     await fetch(GOOGLE_URL, {method:'POST', body:JSON.stringify({action:'DELETE', id: id})});
-    txns = txns.filter(t=>t.id!==id);
-    renderAll(); showToast('🗑 삭제되었습니다');
+    await new Promise(r => setTimeout(r, 1500));
+    await loadData();
+    showToast('🗑 삭제되었습니다');
   } catch(e) { showToast('삭제 실패'); }
   finally { toggleLoading(false); }
 }
@@ -397,7 +421,7 @@ function switchTab(type){
   CATS[type].forEach(c=>{const o=document.createElement('option');o.value=c.v;o.textContent=c.l;sel.appendChild(o);});
   const b=document.getElementById('addBtn');
   b.className='btn-add '+(type==='income'?'bi':'be');
-  b.textContent='+ '+(type==='income'?'수입':'지출')+' 추가';
+  b.textContent='+ '+(type==='income'?'수입':'지출')+(editingId?'':' 추가');
 }
 function setF(f,el){curF=f;document.querySelectorAll('.fbtn').forEach(b=>b.classList.remove('on'));el.classList.add('on');renderList();}
 
@@ -422,11 +446,6 @@ function getRange(){
   return{from,to};
 }
 
-function getCleanTextOnly(label) {
-  if (!label) return '기타';
-  return label.replace(/[^a-zA-Z가-힣0-9\s]/g, '').trim();
-}
-
 function renderAll(){renderSummary();renderList();}
 
 function renderSummary(){
@@ -437,9 +456,15 @@ function renderSummary(){
   const m = txns.filter(t => t.date === selectedDate);
   const inc = m.filter(t => t.type === 'income').reduce((s,t) => s + t.amt, 0);
   const exp = m.filter(t => t.type === 'expense').reduce((s,t) => s + t.amt, 0);
+  
   document.getElementById('sumInc').textContent = '₩' + inc.toLocaleString();
   document.getElementById('sumExp').textContent = '₩' + exp.toLocaleString();
-  document.getElementById('sumBal').textContent = '₩' + (inc - exp).toLocaleString();
+  
+  // 🚨 잔액이 마이너스(-)일 경우 빨간색으로 표시하는 로직 추가
+  const bal = inc - exp;
+  const sumBalEl = document.getElementById('sumBal');
+  sumBalEl.textContent = (bal < 0 ? '-' : '') + '₩' + Math.abs(bal).toLocaleString();
+  sumBalEl.style.color = bal < 0 ? 'var(--exp)' : '#fff';
 }
 
 function renderList(){
@@ -452,19 +477,14 @@ function renderList(){
   data.forEach(t=>{if(!grps[t.date])grps[t.date]=[];grps[t.date].push(t);});
   let html='';
   Object.keys(grps).sort((a,b)=>b.localeCompare(a)).forEach(date=>{
-    const d=new Date(date);
-    html+=`<div class="dg-hd">${d.getFullYear()}년 ${String(d.getMonth() + 1).padStart(2, '0')}월 ${String(d.getDate()).padStart(2, '0')}일 (${days[d.getDay()]})</div>`;
+    const [yy, mm, dd] = date.split('-');
+    const d = new Date(yy, mm - 1, dd);
+    html+=`<div class="dg-hd">${yy}년 ${mm}월 ${dd}일 (${days[d.getDay()]})</div>`;
     grps[date].forEach(t=>{
-      let cleanLabel = getCleanTextOnly(t.catLabel);
-      let icon = t.catIcon;
-      if(!icon) {
-        const found = CATS[t.type].find(c => c.v === t.cat || c.l.includes(cleanLabel));
-        if(found) icon = [...found.l][0]; else icon = '📦';
-      }
       const sign=t.type==='income'?'+':'-', cls=t.type==='income'?'i':'e';
-      html+=`<div class="ti"><div class="t-ic ${cls}">${icon}</div>
+      html+=`<div class="ti"><div class="t-ic ${cls}">${t.catIcon}</div>
         <div class="t-inf"><div class="t-tit">${esc(t.desc)}</div>
-        <div class="t-meta"><span class="t-dt">${t.date}</span><span class="t-tg">${esc(cleanLabel)}</span>${t.memo?`<span class="t-mm">${esc(t.memo)}</span>`:''}</div></div>
+        <div class="t-meta"><span class="t-dt">${t.date}</span><span class="t-tg">${esc(t.catLabel)}</span>${t.memo?`<span class="t-mm">${esc(t.memo)}</span>`:''}</div></div>
         <div class="t-amt ${cls}">${sign}₩${t.amt.toLocaleString()}</div>
         <div class="t-acts">
           <button class="t-edit" onclick="editTxn(${t.id})">✎</button>
@@ -528,23 +548,27 @@ function renderStats(){
   const mKeys=[...mSet].sort(), nm=Math.max(mKeys.length,1);
   const mMap={}; mKeys.forEach(m=>mMap[m]={inc:0,exp:0});
   data.forEach(t=>{ const ym=t.date.slice(0,7); if(t.type==='income') mMap[ym].inc+=t.amt; if(t.type==='expense')mMap[ym].exp+=t.amt; });
+  
   const eCat={};
   data.filter(t=>t.type==='expense').forEach(t=>{
-    let cleanLabel = getCleanTextOnly(t.catLabel);
-    let icon = t.catIcon;
-    if(!icon) { const found = CATS.expense.find(c => c.v === t.cat || c.l.includes(cleanLabel)); if(found) icon = [...found.l][0]; else icon = '📦'; }
-    const k = icon + ' ' + cleanLabel; eCat[k]=(eCat[k]||0)+t.amt;
+    const k = t.catIcon + ' ' + t.catLabel; 
+    eCat[k]=(eCat[k]||0)+t.amt;
   });
-  const dow=Array(7).fill(0),dowN=Array(7).fill(0);
-  data.filter(t=>t.type==='expense').forEach(t=>{const d=new Date(t.date).getDay();dow[d]+=t.amt;dowN[d]++;});
-  const dowAvg=dow.map((v,i)=>dowN[i]?v/dowN[i]:0);
+  
+  // 🚨 요일별 지출 합계 로직 변경 (평균 -> 합계)
+  const dow=Array(7).fill(0);
+  data.filter(t=>t.type==='expense').forEach(t=>{
+    const [yy, mm, dd] = t.date.split('-');
+    const d = new Date(yy, mm - 1, dd).getDay();
+    dow[d]+=t.amt;
+  });
 
   body.innerHTML=`
   <div class="sec"><div class="sec-hd"><h3>💡 핵심 지표</h3><div class="sec-line"></div></div>
     <div class="kpi-row">${[
       {c:'#00b386',ic:'↑',lb:'총 수입',val:wf(tI),sub:'월평균 '+wf(tI/nm)},
       {c:'#ff5a5f',ic:'↓',lb:'총 지출',val:wf(tE),sub:'월평균 '+wf(tE/nm)},
-      {c:'#5b8dee',ic:'💰',lb:'순 잔액',val:wf(tI-tE),sub:data.length+'건 거래'},
+      {c:'#5b8dee',ic:'💰',lb:'잔액',val:wf(tI-tE),sub:data.length+'건 거래'},
       {c:'#f59e0b',ic:'📊',lb:'지출 비율',val:(tI>0?(tE/tI*100).toFixed(1):0)+'%',sub:'수입 대비 지출'},
     ].map(k=>`<div class="kc"><div class="kc-accent" style="background:linear-gradient(90deg,${k.c},${k.c}66)"></div><div class="kc-lbl">${k.ic} ${k.lb}</div><div class="kc-val" style="color:${k.c}">${k.val}</div><div class="kc-sub">${k.sub}</div></div>`).join('')}
     </div>
@@ -564,7 +588,7 @@ function renderStats(){
       <div class="cc"><div class="cc-ttl">지출 카테고리 TOP 5</div><div class="top-list" id="top-exp"></div></div>
     </div>
   </div>
-  <div class="sec"><div class="cc"><div class="cc-ttl">요일별 평균 지출</div><div class="bar-wrap" id="bar-dow" style="height:200px; max-width:800px; margin:0 auto;"></div></div></div>`;
+  <div class="sec"><div class="cc"><div class="cc-ttl">요일별 지출 합계</div><div class="bar-wrap" id="bar-dow" style="height:200px; max-width:800px; margin:0 auto;"></div></div></div>`;
 
   const svg=document.getElementById('line-svg'), W=svg.getBoundingClientRect().width||380, pad=20, ch=110;
   const incs = mKeys.map(k=>mMap[k].inc), exps = mKeys.map(k=>mMap[k].exp), maxV = Math.max(...incs, ...exps, 1);
@@ -583,8 +607,10 @@ function renderStats(){
   document.getElementById('top-exp').innerHTML=topE.map(([n,v],i)=>`<div class="top-row"><div class="top-rk">${i+1}</div><div class="top-nm">${esc(n)}</div><div class="top-bg"><div class="top-fl" style="width:${v/maxE*100}%"></div></div><div class="top-val">${wf(v)}</div></div>`).join('') || '<div class="empty">없음</div>';
   const tot=tI||1;
   document.getElementById('cmp-bar').innerHTML=[['↑ 수입',tI,100,'cf-i'],['↓ 지출',tE,tE/tot*100,'cf-e']].map(([l,v,p,c])=>`<div class="cmp-row" style="margin-top:12px;"><div class="cmp-top"><span class="cmp-lbl">${l}</span><span class="cmp-val">${wf(v)}</span></div><div class="cmp-bg"><div class="cmp-fl ${c}" style="width:${Math.min(p,100)}%"></div></div></div>`).join('');
-  const maxDow=Math.max(...dowAvg,1), dlbls=['일','월','화','수','목','금','토'];
-  document.getElementById('bar-dow').innerHTML=dowAvg.map((v,i)=>{ const h=Math.max(v/maxDow*140,2); return `<div class="bg" onclick="toggleDow(this)"><div class="bp"><div class="b be-only" style="height:${h}px"></div></div><div class="bl">${dlbls[i]}<br>${wf(v)}</div></div>`; }).join('');
+  
+  // 🚨 요일별 지출 합계 그래프 그리기
+  const maxDow=Math.max(...dow,1), dlbls=['일','월','화','수','목','금','토'];
+  document.getElementById('bar-dow').innerHTML=dow.map((v,i)=>{ const h=Math.max(v/maxDow*140,2); return `<div class="bg" onclick="toggleDow(this)"><div class="bp"><div class="b be-only" style="height:${h}px"></div></div><div class="bl">${dlbls[i]}<br>${wf(v)}</div></div>`; }).join('');
 }
 
 function makeDonut(id,catMap,total){
@@ -602,10 +628,10 @@ function makeDonut(id,catMap,total){
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 function openRst(){document.getElementById('rstOv').classList.add('show');}
 function closeRst(){document.getElementById('rstOv').classList.remove('show');}
-async function doRst(){ closeRst(); toggleLoading(true); try { await fetch(GOOGLE_URL, {method:'POST', body:JSON.stringify({action:'CLEAR_ALL'})}); txns = []; renderAll(); showToast('🗑 초기화 완료'); } catch(e) { showToast('초기화 실패'); } finally { toggleLoading(false); } }
+async function doRst(){ closeRst(); toggleLoading(true, "초기화 중.."); try { await fetch(GOOGLE_URL, {method:'POST', body:JSON.stringify({action:'CLEAR_ALL'})}); await new Promise(r => setTimeout(r, 1500)); await loadData(); showToast('🗑 초기화 완료'); } catch(e) { showToast('초기화 실패'); } finally { toggleLoading(false); } }
 function exportExcel(){ if(!txns.length){showToast('데이터가 없습니다.');return;} const ws = XLSX.utils.json_to_sheet(txns); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "가계부"); XLSX.writeFile(wb, `가계부_백업_${new Date().toISOString().slice(0,10)}.xlsx`); showToast("💾 엑셀 다운로드 완료!"); }
 function upPrev(){ document.getElementById('preview').textContent='₩ '+(parseFloat(document.getElementById('fAmt').value)||0).toLocaleString(); }
-function toggleLoading(s){ document.getElementById('loadingOverlay').style.display=s?'flex':'none'; }
+function toggleLoading(s, text="처리 중.."){ const el=document.getElementById('loadingOverlay'); document.getElementById('loadingText').textContent=text; el.style.display=s?'flex':'none'; }
 let _tt; function showToast(msg){ const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show'); clearTimeout(_tt);_tt=setTimeout(()=>t.classList.remove('show'),2500); }
 init();
 </script>
